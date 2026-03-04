@@ -1,19 +1,22 @@
-export CUDA_VISIBLE_DEVICES=1
-#export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+export CUDA_VISIBLE_DEVICES=0
+export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+export TOKENIZERS_PARALLELISM=false
 
-
-DATASET_REPO_ID="leoperezz/LejuRobotTask1"
-EXPERIMENT_NAME="pi05"
+DATASET_REPO_ID="ICRA-Competitions/LejuRobotTask1"
+DATASET_REVISION="v3.0"
+EXPERIMENT_NAME="pi05_task1"
 PRETRAINED_PATH="lerobot/pi05_base"
 POLICY_TYPE="pi05"
-STEPS=20000
+STEPS=5000
+BATCH_SIZE=112
+EVAL_BATCH_SIZE=8
+LR=4e-5
 WANDB_ENTITY="icra-lejurobot"
 WANDB_PROJECT="task1"
 
-#python xhuman/policies/pi05/train_val_pi05.py \
-#python scripts/train_val.py \
 python lejurobot/scripts/train_val.py \
     --dataset.repo_id=${DATASET_REPO_ID} \
+    --dataset.revision=${DATASET_REVISION} \
     --policy.type=${POLICY_TYPE} \
     --output_dir=./outputs/${EXPERIMENT_NAME} \
     --job_name=${EXPERIMENT_NAME} \
@@ -22,16 +25,20 @@ python lejurobot/scripts/train_val.py \
     --policy.compile_model=false \
     --policy.gradient_checkpointing=true \
     --policy.scheduler_decay_steps=${STEPS} \
+    --policy.scheduler_warmup_steps=200 \
     --policy.num_inference_steps=5 \
-    --policy.optimizer_lr=1.5e-5 \
+    --policy.optimizer_lr=${LR} \
     --policy.device=cuda \
     --wandb.enable=true \
     --wandb.entity=${WANDB_ENTITY} \
     --wandb.project=${WANDB_PROJECT} \
     --policy.dtype=bfloat16 \
     --steps=${STEPS} \
-    --eval_freq=200 \
-    --log_freq=200 \
+    --eval_freq=100 \
+    --log_freq=50 \
     --split_ratio=0.9 \
-    --batch_size=4 \
+    --batch_size=${BATCH_SIZE} \
+    --eval_batch_size=${EVAL_BATCH_SIZE} \
+    --num_workers=14 \
     --save_freq=500 \
+    --early_stopping_patience=7

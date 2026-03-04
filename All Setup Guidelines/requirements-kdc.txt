@@ -1,0 +1,44 @@
+# =============================================================================
+# Python requirements for the 'kdc' conda environment (Python 3.10)
+# Inside Docker container: /opt/miniconda3/envs/kdc
+#
+# NOTE: PyTorch must be installed SEPARATELY from the nightly cu128 index:
+#   pip install --pre torch torchvision --index-url https://download.pytorch.org/whl/nightly/cu128
+#
+# NOTE: transformers must be installed from the fix branch:
+#   pip install "transformers @ git+https://github.com/huggingface/transformers.git@fix/lerobot_openpi"
+#
+# NOTE: lerobot and baseline are installed as editable packages:
+#   pip install -e ./third_party/lerobot
+#   pip install -e .
+# =============================================================================
+
+# Core ML
+accelerate
+hydra-core
+gymnasium
+scipy
+tensorboard
+timm
+kornia
+
+# Image/Video
+imageio[ffmpeg]
+opencv-python-headless
+
+# ROS compatibility (needed for Python 3.10 to talk to ROS Noetic)
+rospkg==1.6.0
+pyyaml
+pycryptodomex
+gnupg
+
+# Utilities
+rich
+pympler
+matplotlib
+omegaconf
+sympy
+pyzmq
+
+# Kuavo SDK (for robot communication)
+kuavo_humanoid_sdk==1.2.2

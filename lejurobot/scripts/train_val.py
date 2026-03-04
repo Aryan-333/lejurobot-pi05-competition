@@ -14,6 +14,7 @@ def train(cfg: TrainPipelineConfigLejuRobot, accelerator: Accelerator | None = N
     """
     trainer = Trainer(cfg, accelerator)
     trainer.setup(loss_key="loss")
+    trainer.resume_from_last_checkpoint()
     trainer.train()
 
 if __name__ == "__main__":

@@ -7,6 +7,8 @@ This module provides a flexible Trainer class that encapsulates the training loo
 and can be extended with different update strategies for different policies.
 """
 
+import gc
+import json
 import time
 from contextlib import nullcontext
 from pathlib import Path
@@ -234,10 +236,31 @@ class Trainer:
         self.train_sampler = None
         self.eval_sampler = None
         self.current_epoch = 0
+
+        # Early stopping state
+        self._early_stop_counter = 0
+        self._should_stop_early = False
     
     def _init_wandb(self):
-        """Initialize Weights & Biases logger."""
+        """Initialize Weights & Biases logger.
+        
+        If a resume_state.json exists with a wandb_run_id and cfg.resume is not
+        already set, we auto-detect and resume the previous wandb run.
+        """
         if self.cfg.wandb.enable and self.cfg.wandb.project and self.is_main_process:
+            # Auto-detect wandb run_id from last checkpoint for seamless resume
+            if not self.cfg.wandb.run_id:
+                resume_state_path = Path(self.cfg.output_dir) / "checkpoints" / "last" / "resume_state.json"
+                if resume_state_path.exists():
+                    try:
+                        with open(resume_state_path) as f:
+                            rs = json.load(f)
+                        if "wandb_run_id" in rs:
+                            self.cfg.wandb.run_id = rs["wandb_run_id"]
+                            self.cfg.resume = True
+                            logger.info(f"Auto-resuming wandb run: {rs['wandb_run_id']}")
+                    except Exception:
+                        pass
             self.wandb_logger = WandBLogger(self.cfg)
         else:
             self.wandb_logger = None
@@ -503,11 +526,14 @@ class Trainer:
             persistent_workers=persistent_workers,
         )
         
+        # Use a separate (typically smaller) batch size for eval to avoid OOM
+        eval_bs = getattr(self.cfg, 'eval_batch_size', None) or self.cfg.batch_size
+        
         # Create eval dataloader
         self.eval_dataloader = torch.utils.data.DataLoader(
             self.eval_dataset,
-            num_workers=self.cfg.num_workers,
-            batch_size=self.cfg.batch_size,
+            num_workers=min(self.cfg.num_workers, 4),
+            batch_size=eval_bs,
             shuffle=False,
             sampler=eval_sampler,
             pin_memory=self.device.type == "cuda",
@@ -642,7 +668,9 @@ class Trainer:
             logger.info(f"Effective Batch Size:        {effective_bs}")
             logger.info(f"Mixed Precision:             {self.accelerator.mixed_precision}")
         else:
+            eval_bs = getattr(self.cfg, 'eval_batch_size', None) or self.cfg.batch_size
             logger.info(f"Batch Size: {self.cfg.batch_size}")
+            logger.info(f"Eval Batch Size: {eval_bs}")
             logger.info(f"Effective Batch Size: {effective_bs}")
         
         logger.info(f"{num_learnable_params=} ({format_big_number(num_learnable_params)})")
@@ -869,6 +897,13 @@ class Trainer:
             # Evaluation step
             if is_eval_step:
                 self._run_evaluation()
+                if self._should_stop_early:
+                    if self.is_main_process:
+                        logger.info(
+                            f"Early stopping triggered at step {self.step} "
+                            f"(no improvement for {self.cfg.early_stopping_patience} evals)"
+                        )
+                    break
         
         # End of training
         if self.is_main_process:
@@ -886,6 +921,10 @@ class Trainer:
     
     def _run_evaluation(self):
         """Run evaluation and handle checkpoint saving."""
+        # Free training memory before eval to prevent OOM
+        gc.collect()
+        torch.cuda.empty_cache()
+        
         if self.is_main_process:
             logger.info(f"\n{'='*80}")
             logger.info(f"Evaluating policy at step {self.step}")
@@ -916,6 +955,9 @@ class Trainer:
             
             # Update checkpoint strategies and save if needed
             self._handle_checkpoint_saving(batch_stats)
+            
+            # Always save a "last" checkpoint so we can resume after crashes
+            self._save_last_checkpoint()
             
             logger.info(f"{'='*80}\n")
         
@@ -969,6 +1011,9 @@ class Trainer:
         # Update all strategies
         results = self.checkpoint_manager.update_all(batch_stats, self.step)
         
+        # Track whether best_mean improved (for early stopping)
+        best_mean_improved = False
+        
         # Save checkpoints for strategies that improved
         for strategy_name, (is_new_best, score) in results.items():
             if is_new_best:
@@ -979,6 +1024,23 @@ class Trainer:
                 
                 checkpoint_dir = Path(self.cfg.output_dir) / "checkpoints" / strategy_name
                 self._save_checkpoint(checkpoint_dir)
+                
+                if strategy_name == "best_mean":
+                    best_mean_improved = True
+        
+        # Early stopping check
+        patience = getattr(self.cfg, 'early_stopping_patience', 0)
+        if patience > 0:
+            if best_mean_improved:
+                self._early_stop_counter = 0
+            else:
+                self._early_stop_counter += 1
+                logger.info(
+                    f"  ⏳ Early stopping: {self._early_stop_counter}/{patience} "
+                    f"evals without best_mean improvement"
+                )
+            if self._early_stop_counter >= patience:
+                self._should_stop_early = True
         
         # Log best scores to WandB
         if self.wandb_logger:
@@ -1004,3 +1066,83 @@ class Trainer:
             preprocessor=self.preprocessor,
             postprocessor=self.postprocessor,
         )
+    
+    def _save_last_checkpoint(self):
+        """Save a 'last' checkpoint that is overwritten each eval for crash recovery."""
+        last_dir = Path(self.cfg.output_dir) / "checkpoints" / "last"
+        logger.info(f"Saving 'last' checkpoint at step {self.step}...")
+        self._save_checkpoint(last_dir)
+        resume_state_path = last_dir / "resume_state.json"
+        resume_state = {
+            "step": self.step,
+            "early_stop_counter": self._early_stop_counter,
+            "best_scores": {
+                name: {"score": s.best_score, "step": s.best_step}
+                for name, s in self.checkpoint_manager.strategies_dict.items()
+            },
+        }
+        # Include wandb run_id so we can resume the same run
+        if self.wandb_logger and hasattr(self.wandb_logger, '_wandb'):
+            run = self.wandb_logger._wandb.run
+            if run:
+                resume_state["wandb_run_id"] = run.id
+        with open(resume_state_path, "w") as f:
+            json.dump(resume_state, f, indent=2)
+    
+    def resume_from_last_checkpoint(self) -> bool:
+        """
+        Resume training from the 'last' checkpoint if it exists.
+        
+        Returns:
+            True if successfully resumed, False if no checkpoint found.
+        """
+        last_dir = Path(self.cfg.output_dir) / "checkpoints" / "last"
+        resume_state_path = last_dir / "resume_state.json"
+        
+        if not resume_state_path.exists():
+            if self.is_main_process:
+                logger.info("No 'last' checkpoint found, starting from scratch.")
+            return False
+        
+        if self.is_main_process:
+            logger.info(f"Found 'last' checkpoint, resuming...")
+        
+        with open(resume_state_path) as f:
+            resume_state = json.load(f)
+        
+        # Load model weights from safetensors directly
+        from lerobot.utils.constants import PRETRAINED_MODEL_DIR
+        from safetensors.torch import load_file
+        pretrained_dir = last_dir / PRETRAINED_MODEL_DIR
+        model_path = pretrained_dir / "model.safetensors"
+        
+        unwrapped = self.accelerator.unwrap_model(self.policy)
+        state_dict = load_file(str(model_path))
+        missing, unexpected = unwrapped.load_state_dict(state_dict, strict=False)
+        if self.is_main_process and (missing or unexpected):
+            logger.warning(f"Resume load_state_dict: {len(missing)} missing, {len(unexpected)} unexpected keys")
+        del state_dict
+        
+        # Load optimizer + scheduler + step
+        self.step, self.optimizer, self.lr_scheduler = load_training_state(
+            last_dir, self.optimizer, self.lr_scheduler
+        )
+        
+        # Restore early stopping state
+        self._early_stop_counter = resume_state.get("early_stop_counter", 0)
+        
+        # Restore checkpoint manager best scores
+        best_scores = resume_state.get("best_scores", {})
+        for name, info in best_scores.items():
+            if name in self.checkpoint_manager.strategies_dict:
+                strategy = self.checkpoint_manager.strategies_dict[name]
+                strategy.best_score = info["score"]
+                strategy.best_step = info["step"]
+        
+        # Update metrics trackers
+        self.train_tracker._initial_step = self.step
+        
+        if self.is_main_process:
+            logger.info(f"Resumed from step {self.step} (early_stop_counter={self._early_stop_counter})")
+        
+        return True

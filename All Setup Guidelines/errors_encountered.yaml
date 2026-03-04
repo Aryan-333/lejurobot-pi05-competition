@@ -1,0 +1,327 @@
+# =============================================================================
+# ERRORS ENCOUNTERED DURING SETUP — Chronological Reference
+# =============================================================================
+# Every error hit during the setup of the PI05 fine-tuning + simulation
+# evaluation pipeline for the ICRA 2026 REAL-I Competition (Task 1).
+#
+# For each error: what happened, root cause, exact fix, and which phase.
+# =============================================================================
+
+errors:
+
+  # ─── PHASE: TRAINING (Host Machine) ───────────────────────────────────
+
+  - id: 1
+    phase: training
+    error: "ValueError: An incorrect transformer version is used"
+    file: lerobot/policies/pi05/modeling_pi05.py
+    cause: >
+      PI05 requires a patched transformers from the fix/lerobot_openpi branch.
+      The stock PyPI transformers does not have the SigLIP compatibility check
+      that PI05 needs.
+    fix: >
+      pip install "transformers @ git+https://github.com/huggingface/transformers.git@fix/lerobot_openpi"
+    severity: blocking
+
+  - id: 2
+    phase: training
+    error: "HTTP 401 then 403 when downloading PaliGemma weights"
+    cause: >
+      google/paligemma-3b-pt-224 is a gated model on HuggingFace.
+      Must accept the license agreement before downloading.
+    fix: >
+      1. huggingface-cli login
+      2. Accept license at https://huggingface.co/google/paligemma-3b-pt-224
+      3. Retry training
+    severity: blocking
+
+  - id: 3
+    phase: training
+    error: "Output directory already exists from previous failed run"
+    cause: Earlier failed training attempts left partial output directories.
+    fix: >
+      rm -rf outputs/pi05_task1  OR  use --resume flag
+    severity: minor
+
+  # ─── PHASE: DOCKER IMAGE LOADING ──────────────────────────────────────
+
+  - id: 4
+    phase: docker_setup
+    error: "Docker image not found"
+    cause: >
+      The simulation Docker image (kuavo_opensource_mpc_wbc_img:0.6.1) must be
+      manually downloaded and loaded. It is ~8GB.
+    fix: >
+      Download: kuavo_opensource_mpc_wbc_img_v0.6.1.tar.gz
+      Load:     sudo docker load -i kuavo_opensource_mpc_wbc_img_v0.6.1.tar.gz
+    severity: blocking
+
+  # ─── PHASE: CONTAINER SETUP (Inside Docker) ───────────────────────────
+
+  - id: 5
+    phase: container_setup
+    error: "EXPKEYSIG - expired GPG keys for ROS, Drake, and Chinese mirrors"
+    details: >
+      EXPKEYSIG AD19BAB3CBF125EA (ROS Snapshot builder)
+      EXPKEYSIG 82FAAFE5AFEF06D7 (Drake Development Team)
+      EXPKEYSIG F42ED6FBAB17C654 (Open Robotics)
+    cause: Docker image has expired GPG keys for all apt repos.
+    fix: >
+      curl -s https://raw.githubusercontent.com/ros/rosdistro/master/ros.asc | apt-key add -
+      echo "deb http://packages.ros.org/ros/ubuntu focal main" > /etc/apt/sources.list.d/ros-official.list
+      sed -i "s|mirrors.ustc.edu.cn|archive.ubuntu.com|g" /etc/apt/sources.list
+      apt-get update
+    severity: blocking
+
+  - id: 6
+    phase: container_setup
+    error: "bash: cd: /root/kuavo_ws/src/data_challenge_simulator/...: No such file or directory"
+    cause: >
+      Volume mount maps host simulation/ -> /root/kuavo_ws/src/. The simulation
+      repo has its own src/ subdirectory, creating double nesting:
+      /root/kuavo_ws/src/src/data_challenge_simulator/ (actual location)
+      /root/kuavo_ws/src/data_challenge_simulator/ (expected by catkin)
+    fix: >
+      Create symlinks for every package directory:
+      ln -s /root/kuavo_ws/src/src/<pkg> /root/kuavo_ws/src/<pkg>
+      Also: ln -sf /root/kuavo_ws/src/devel /root/kuavo_ws/devel
+            ln -sf /root/kuavo_ws/src/installed /root/kuavo_ws/installed
+    severity: blocking
+
+  - id: 7
+    phase: container_setup
+    error: "FileNotFoundError: .../scene1.xml"
+    cause: Same double src/src/ nesting issue as error #6.
+    fix: Same symlink fix as error #6.
+    severity: blocking
+
+  - id: 8
+    phase: container_setup
+    error: "devel/setup.bash: No such file or directory"
+    cause: >
+      Container was recreated. The devel/ and installed/ directories are inside
+      the volume mount at /root/kuavo_ws/src/, but roslaunch expects them at
+      /root/kuavo_ws/devel and /root/kuavo_ws/installed.
+    fix: >
+      ln -sf /root/kuavo_ws/src/devel /root/kuavo_ws/devel
+      ln -sf /root/kuavo_ws/src/installed /root/kuavo_ws/installed
+    severity: blocking
+
+  - id: 9
+    phase: container_setup
+    error: "ModuleNotFoundError: No module named 'kuavo_humanoid_sdk'"
+    cause: SDK not installed in system Python 3.8 inside the container.
+    fix: >
+      cd /root/kuavo_ws/src/src/kuavo_humanoid_sdk
+      KUAVO_HUMANOID_SDK_VERSION=1.2.2 pip3 install -e .
+      bash install.sh
+    severity: blocking
+
+  - id: 10
+    phase: container_setup
+    error: "REQUIRED process [ekf_se-11] has died!"
+    details: "Could not find library corresponding to plugin RobotLocalization/EkfNodelet"
+    cause: ros-noetic-robot-localization package not installed in the Docker image.
+    fix: >
+      apt-get install -y ros-noetic-robot-localization
+      (requires fixing GPG keys first — see error #5)
+    severity: blocking
+
+  - id: 11
+    phase: container_setup
+    error: "CondaToSNonInteractiveError: Terms of Service have not been accepted"
+    cause: Newer Miniconda (25.x+) requires explicit TOS acceptance.
+    fix: >
+      conda tos accept --override-channels --channel https://repo.anaconda.com/pkgs/main
+      conda tos accept --override-channels --channel https://repo.anaconda.com/pkgs/r
+    severity: blocking
+
+  - id: 12
+    phase: container_setup
+    error: "NVIDIA Graphics Device with CUDA capability sm_103 is not compatible"
+    cause: >
+      Stable PyTorch only supports up to sm_90. Blackwell GPUs (sm_103) require
+      the nightly cu128 build.
+    fix: >
+      pip uninstall torch torchvision -y
+      pip install --pre torch torchvision --index-url https://download.pytorch.org/whl/nightly/cu128
+    severity: blocking
+
+  - id: 13
+    phase: container_setup
+    error: "fatal: detected dubious ownership in repository"
+    cause: Git sees different UID between host user and container root.
+    fix: >
+      git config --global --add safe.directory /root/kuavo_ws/src
+    severity: minor
+
+  - id: 14
+    phase: container_setup
+    error: "nasm assembler missing (for catkin build)"
+    cause: blasfeo_catkin requires nasm assembler for BLAS routines.
+    fix: >
+      apt-get install -y nasm
+    severity: minor
+
+  # ─── PHASE: SIMULATION RUNTIME (Terminal 1) ───────────────────────────
+
+  - id: 15
+    phase: simulation_runtime
+    error: "libdrake.so: cannot open shared object file"
+    details: >
+      REQUIRED process [humanoid_sqp_mpc-2] has died!
+      REQUIRED process [humanoid_gait_switch_by_name-X] has died!
+      REQUIRED process [humanoid_hand_control-X] has died!
+    cause: /opt/drake/lib not in LD_LIBRARY_PATH.
+    fix: >
+      export LD_LIBRARY_PATH="/opt/drake/lib:$LD_LIBRARY_PATH"
+    severity: blocking
+
+  - id: 16
+    phase: simulation_runtime
+    error: "No simulation GUI window appeared"
+    cause: DISPLAY was set to :99 (Xvfb virtual framebuffer) instead of :1 (host X11).
+    fix: >
+      export DISPLAY=:1
+      (Also: run xhost +local:docker on host before starting container)
+    severity: non-blocking
+
+  - id: 17
+    phase: simulation_runtime
+    error: "Node /humanoid_gait_switch_by_name not found"
+    cause: Same libdrake.so issue (error #15). All nodes that depend on Drake fail.
+    fix: Same as error #15.
+    severity: blocking
+
+  - id: 18
+    phase: simulation_runtime
+    error: "Service /set_object_position not available: timeout exceeded"
+    details: >
+      This occurs intermittently when simulation nodes take longer to start
+      (especially in GUI mode). The original ObjectRandomizer has a single
+      10-second timeout with no retries.
+    cause: Simulation ROS nodes not fully started within timeout window.
+    fix: >
+      Ensure all prerequisite fixes are applied (libdrake, ekf_se, etc.)
+      so nodes start reliably. The official simulator code has this timeout
+      and cannot be modified for submission.
+    severity: intermittent
+
+  # ─── PHASE: INFERENCE RUNTIME (Terminal 2) ────────────────────────────
+
+  - id: 19
+    phase: inference_runtime
+    error: "cuDNN Frontend error: No valid execution plans"
+    cause: >
+      cuDNN SDPA kernel not available for Blackwell (sm_103).
+      PyTorch tries to use it for scaled_dot_product_attention and fails.
+    fix: >
+      torch.backends.cuda.enable_cudnn_sdp(False)
+      (Applied in PI05PolicyWrapper._disable_cudnn_sdpa())
+    severity: blocking
+
+  - id: 20
+    phase: inference_runtime
+    error: "Missing keys when loading state dict: embed_tokens.weight"
+    cause: >
+      PaliGemma ties embed_tokens.weight to lm_head.weight. When saving with
+      safetensors, only one copy is stored. Loading with strict=True fails.
+    fix: >
+      PI05Policy.from_pretrained(pretrained_path, strict=False)
+    severity: blocking
+
+  - id: 21
+    phase: inference_runtime
+    error: "Error processing MPC observation: 'tuple' object has no attribute 'name'"
+    details: >
+      Hundreds per second, starving the ROS callback thread and preventing
+      Terminal 2 from receiving /simulator/init signals.
+    cause: >
+      SDK bug in GaitManager.get_gait() fallback path. Entries stored as
+      tuples (start_time, gait_name) but fallback reads .name attribute.
+    fix: >
+      Runtime monkey-patch in sim_auto_test.py:
+      _patch_kuavo_sdk_gait_manager() replaces get_gait and get_gait_name
+      methods with tuple-safe versions. No simulator source edits needed.
+    severity: blocking
+
+  - id: 22
+    phase: inference_runtime
+    error: "Terminal 2 stuck at 'Waiting for env init...' forever"
+    cause: >
+      Original code used init_evt.clear() which could miss events between
+      rounds due to race conditions. Also, the init signal callback could
+      fire while the event was still set from a previous round.
+    fix: >
+      Replaced Event-based waiting with counter-based approach:
+      - Global init_count incremented on each /simulator/init callback
+      - wait_for_next_init() checks counter > last_seen_count
+      - No stale events possible
+    severity: blocking
+
+  - id: 23
+    phase: inference_runtime
+    error: "Round 1 always 'No score (reset round)' — wasted"
+    cause: >
+      Original code called safe_reset_service() immediately after receiving
+      the first /simulator/init, before any episode ran. This killed
+      eval1.py before it could start the task.
+    fix: >
+      Removed the initial reset. First init goes straight to Episode 1.
+      Reset only called after each episode completes.
+    severity: blocking
+
+  - id: 24
+    phase: inference_runtime
+    error: "RuntimeError: [Core] initialize failed: Failed to connect to motion control topics"
+    details: "Timeout waiting for '/humanoid_mpc_foot_pose_target_trajectories'"
+    cause: >
+      Terminal 2 started the episode immediately after /simulator/init, but
+      the simulation's MPC ROS topics need a few more seconds to come up.
+    fix: >
+      Added INIT_SETTLE_SECONDS = 5 delay after receiving each init signal.
+      Also changed 'break' to 'continue' so transient failures don't kill
+      the entire 100-episode evaluation.
+    severity: blocking
+
+  - id: 25
+    phase: inference_runtime
+    error: "action out of range (gripper channels negative)"
+    details: >
+      Gripper channels (indices 7 and 15) sometimes predicted as negative
+      by the model. Action space expects [0, 1] for grippers.
+    cause: Model output not clamped to valid gripper range.
+    fix: >
+      PI05PolicyWrapper._clamp_gripper_channels() clamps indices 7 and 15
+      to [0.0, 1.0] before returning action.
+    severity: non-blocking_but_noisy
+
+  - id: 26
+    phase: inference_runtime
+    error: "Wrong task_description at inference time"
+    details: >
+      Config had "Pick up the toy animal and place it in the correct basket..."
+      but training dataset used "Toy Sorting".
+    cause: >
+      Mismatch between inference-time language prompt and training-time data.
+      The model learned to associate "Toy Sorting" tokens with the correct behavior.
+    fix: >
+      Changed task_description to "Toy Sorting" in all 3 deploy config YAMLs.
+    severity: performance
+
+  - id: 27
+    phase: inference_runtime
+    error: "Ctrl+Z created zombie processes holding ROS service registrations"
+    cause: User used Ctrl+Z (suspend) instead of Ctrl+C (interrupt).
+    fix: >
+      Always use Ctrl+C. Kill zombies with:
+      kill -9 $(ps aux | grep -E "python3|roscore|rosmaster|roslaunch" | grep -v grep | awk '{print $2}')
+    severity: operational
+
+  - id: 28
+    phase: inference_runtime
+    error: "huggingface/tokenizers: The current process just got forked"
+    cause: Tokenizers library warns about forking after parallelism.
+    fix: >
+      export TOKENIZERS_PARALLELISM=false
+    severity: non-blocking

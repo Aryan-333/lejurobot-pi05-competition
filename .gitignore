@@ -156,3 +156,36 @@ checkpoints/
 logs/
 outputs/
 results/
+
+# Large model files (use Git LFS or download separately)
+*.safetensors
+*.bin
+*.onnx
+*.tar.gz
+*.bag
+*.apk
+*.usd
+
+# Large textures/meshes (re-downloadable with simulation repo)
+simulation/src/data_challenge_simulator/models/assets/textures/
+simulation/src/kuavo_assets/models/
+simulation/src/manipulation_nodes/handcontrollerdemorosnode/models/
+simulation/src/manipulation_nodes/noitom_hi5_hand_udp_python/assets/
+simulation/src/gazebo/
+
+# Simulation build artifacts (rebuilt inside Docker)
+simulation/build/
+simulation/devel/
+simulation/installed/
+simulation/logs/
+simulation/.catkin_workspace
+
+# Baseline build artifacts
+baseline/outputs/
+baseline/third_party/
+
+# HuggingFace cache
+.cache/
+
+# Docker images
+*.tar.gz

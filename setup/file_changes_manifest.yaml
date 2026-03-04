@@ -1,0 +1,196 @@
+# =============================================================================
+# FILE CHANGES MANIFEST — Every file modified/created for PI05 deployment
+# =============================================================================
+# This documents every file changed from the original baseline and simulation
+# repos, what was changed, and why.
+#
+# Legend:
+#   scope: "submission" = included in competition Docker submission
+#          "local_only" = only for local testing, NOT in submission
+#          "training"   = only for training, not in submission
+# =============================================================================
+
+files:
+
+  # ─── SUBMISSION-SCOPE FILES (go into Docker submission) ────────────────
+
+  - path: baseline/kuavo_deploy/wrapper/policy/pi05/__init__.py
+    status: new
+    scope: submission
+    description: Empty init file for pi05 package.
+
+  - path: baseline/kuavo_deploy/wrapper/policy/pi05/PI05PolicyWrapper.py
+    status: new
+    scope: submission
+    lines: 188
+    description: >
+      Self-contained PI05 policy wrapper. Implements the exact interface
+      expected by sim_auto_test.py (eval, to, reset, config, select_action).
+    changes:
+      - Loads PI05Policy with strict=False (tied weight compatibility)
+      - Disables cuDNN SDPA for Blackwell (sm_103) compatibility
+      - Expands 1-channel depth to 3-channel (training format match)
+      - Clamps gripper channels (indices 7, 15) to [0, 1]
+      - Injects task_description into observations before preprocessing
+      - Loads pre/postprocessors from checkpoint directory
+
+  - path: baseline/kuavo_deploy/config.py
+    status: modified
+    scope: submission
+    changes:
+      - Added "pi05" and "client" to ConfigInference.validate() accepted types
+      - Added task_description field (str, default "")
+
+  - path: baseline/kuavo_deploy/src/eval/sim_auto_test.py
+    status: modified
+    scope: submission
+    lines: 511
+    changes:
+      - Added PI05PolicyWrapper import
+      - Added runtime SDK gait manager monkey-patch (_patch_kuavo_sdk_gait_manager)
+      - Added counter-based init event handling (init_count + wait_for_next_init)
+      - Added 5-second settle delay after init for MPC topics to come up
+      - Added "pi05" branch in setup_policy() with task_description support
+      - PI05 uses identity pre/postprocessors (wrapper handles internally)
+      - Changed exception handler from 'break' to 'continue'
+      - Removed initial wasteful reset before Episode 1
+      - Reduced logging frequency (every 10s instead of 1s)
+
+  - path: baseline/configs/deploy/kuavo_pi05_task1.yaml
+    status: new
+    scope: submission
+    description: >
+      PI05 Task 1 evaluation config for local testing.
+      task_description: "Toy Sorting"
+      eval_episodes: 100
+      policy_type: "pi05"
+      Points to outputs/train/task1/pi05/run_001/epochbest checkpoint.
+
+  - path: baseline/configs/deploy/kuavo_env.yaml
+    status: modified
+    scope: submission
+    changes:
+      - policy_type changed to "pi05"
+      - task_description set to "Toy Sorting"
+      - eval_episodes set to 100
+
+  - path: baseline/configs/deploy/kuavo_sim_env.yaml
+    status: modified
+    scope: submission
+    changes:
+      - Same as kuavo_env.yaml changes
+
+  - path: baseline/outputs/train/task1/pi05/run_001/epochbest/config.json
+    status: modified
+    scope: submission
+    changes:
+      - n_action_steps changed from 50 to 10 (faster, more reactive)
+      - Removed training-only fields (use_peft, rtc_config, push_to_hub, etc.)
+
+  - path: baseline/outputs/train/task1/pi05/run_001/epochbest/model.safetensors
+    status: new
+    scope: submission
+    description: >
+      3.6B parameter PI05 model weights (~7GB). Fine-tuned on Task 1 dataset.
+      Best checkpoint from step 3100 (best_mean loss: 0.0174).
+
+  - path: baseline/outputs/train/task1/pi05/run_001/epochbest/policy_preprocessor.json
+    status: from_training
+    scope: submission
+    description: Preprocessor pipeline (rename → batch → normalize → tokenize → device).
+
+  - path: baseline/outputs/train/task1/pi05/run_001/epochbest/policy_preprocessor_step_2_normalizer_processor.safetensors
+    status: from_training
+    scope: submission
+    description: Normalization statistics (QUANTILES) computed from training data.
+
+  - path: baseline/outputs/train/task1/pi05/run_001/epochbest/policy_postprocessor.json
+    status: from_training
+    scope: submission
+    description: Postprocessor pipeline (unnormalize action).
+
+  - path: baseline/outputs/train/task1/pi05/run_001/epochbest/policy_postprocessor_step_0_unnormalizer_processor.safetensors
+    status: from_training
+    scope: submission
+    description: Unnormalization statistics (QUANTILES) for action space.
+
+  - path: baseline/outputs/train/task1/pi05/run_001/epochbest/train_config.json
+    status: from_training
+    scope: submission
+    description: Full training configuration (dataset, hyperparams, wandb, etc.)
+
+  # ─── LOCAL-ONLY FILES (not in submission) ──────────────────────────────
+
+  - path: baseline/setup_inference_in_docker.sh
+    status: new
+    scope: local_only
+    lines: 218
+    description: >
+      All-in-one setup script for the Docker container. Handles:
+      Phase 1:  Symlinks for double src/ nesting
+      Phase 1b: apt GPG keys + robot-localization + nasm
+      Phase 2:  kuavo_humanoid_sdk install (system Python)
+      Phase 3:  Miniconda + TOS acceptance
+      Phase 4:  kdc Python 3.10 conda environment
+      Phase 5:  PyTorch nightly cu128 (Blackwell)
+      Phase 6:  lerobot + baseline + transformers + Python deps
+      Phase 7:  .bashrc auto-configuration
+
+  - path: baseline/kuavo_deploy/utils/obs_buffer.py
+    status: modified
+    scope: local_only
+    changes:
+      - Reduced "head_cam_h: X/30" logging interval from 0.2s to 2.0s
+
+  - path: baseline/kuavo_deploy/kuavo_env/KuavoBaseRosEnv.py
+    status: modified
+    scope: local_only
+    changes:
+      - Reduced STATE logging to print only every 50th call
+
+  # ─── DOCUMENTATION FILES ───────────────────────────────────────────────
+
+  - path: COMPETITION_NOTES.md
+    status: new
+    scope: documentation
+    description: Competition rules, deadlines, scoring, datasets, approach notes.
+
+  - path: DEPLOYMENT_GUIDE.md
+    status: new
+    scope: documentation
+    description: Architecture, data flow, policy mapping, checkpoint structure.
+
+  - path: SIMULATION_SETUP_GUIDE.md
+    status: new
+    scope: documentation
+    description: Line-by-line Docker setup commands, error reference table.
+
+  - path: setup/FULL_SETUP_GUIDE.md
+    status: new
+    scope: documentation
+    description: Comprehensive single-document guide for reproducing entire setup.
+
+  - path: setup/errors_encountered.yaml
+    status: new
+    scope: documentation
+    description: Structured reference of all 28 errors encountered and their fixes.
+
+  - path: setup/file_changes_manifest.yaml
+    status: new
+    scope: documentation
+    description: This file.
+
+  - path: setup/requirements-kdc.txt
+    status: new
+    scope: documentation
+    description: Python package requirements for the kdc conda environment.
+
+  - path: setup/setup_host.sh
+    status: new
+    scope: documentation
+    description: Host-side setup script (xhost, docker create, run setup).
+
+  - path: setup/run_evaluation.sh
+    status: new
+    scope: documentation
+    description: Single-command evaluation launcher script.

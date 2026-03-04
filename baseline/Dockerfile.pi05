@@ -1,0 +1,96 @@
+# =========================
+# PI05 Submission Docker — ICRA 2026 REAL-I Competition
+# =========================
+# Build:  docker build -f Dockerfile.pi05 -t kdc_v0 .
+# Export: docker save kdc_v0 -o kdc_v0.tar
+#
+# Model weights must be at outputs/train/task1/pi05/run_001/epochbest/
+# before building.
+# =========================
+
+FROM ros:noetic-ros-core-focal AS builder
+
+ARG DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y \
+    curl wget gnupg2 lsb-release sudo ca-certificates build-essential bzip2 git \
+    ros-noetic-cv-bridge \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install Miniforge (conda)
+RUN curl -L https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-Linux-x86_64.sh \
+    -o /tmp/miniforge.sh \
+    && bash /tmp/miniforge.sh -b -p /opt/conda \
+    && rm /tmp/miniforge.sh
+
+ENV PATH="/opt/conda/bin:${PATH}"
+ENV LANG=C.UTF-8
+ENV LC_ALL=C.UTF-8
+
+# Create Python 3.10 environment with PyTorch (CUDA 12.4 for broad compat)
+RUN conda create -n kdc python=3.10 -y && \
+    /opt/conda/envs/kdc/bin/pip install --no-cache-dir \
+        torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cu124 && \
+    /opt/conda/envs/kdc/bin/pip install --no-cache-dir \
+        accelerate==1.11.0 \
+        hydra-core==1.3.2 \
+        imageio[ffmpeg] \
+        gymnasium \
+        scipy \
+        rospkg==1.6.0 \
+        rich==14.1.0 \
+        pympler \
+        matplotlib \
+        pyyaml \
+        omegaconf \
+        sympy \
+        zmq \
+        kuavo_humanoid_sdk==1.2.2
+
+WORKDIR /root/kuavo_data_challenge
+COPY . .
+
+# Install lerobot (from third_party), the project itself, and
+# the specific transformers branch required by PI05
+RUN /opt/conda/envs/kdc/bin/pip install --no-cache-dir \
+        -e ./third_party/lerobot && \
+    /opt/conda/envs/kdc/bin/pip install --no-cache-dir \
+        -e . && \
+    /opt/conda/envs/kdc/bin/pip install --no-cache-dir \
+        "transformers @ git+https://github.com/huggingface/transformers.git@fix/lerobot_openpi"
+
+# Cache the PaliGemma tokenizer so no internet is needed at runtime
+RUN /opt/conda/envs/kdc/bin/python -c "\
+from transformers import AutoTokenizer; \
+AutoTokenizer.from_pretrained('google/paligemma-3b-pt-224')"
+
+# Clean up build artifacts
+RUN conda clean -afy && \
+    /opt/conda/envs/kdc/bin/pip cache purge && \
+    rm -rf /root/.cache/pip
+
+# =========================
+# Stage 2: Final image
+# =========================
+FROM ros:noetic-ros-core-focal
+
+ARG DEBIAN_FRONTEND=noninteractive
+
+WORKDIR /root/kuavo_data_challenge
+
+COPY --from=builder /opt/conda /opt/conda
+COPY --from=builder /root/kuavo_data_challenge /root/kuavo_data_challenge
+
+ENV PATH="/opt/conda/envs/kdc/bin:/opt/conda/bin:${PATH}"
+ENV CONDA_DEFAULT_ENV=kdc
+ENV LANG=C.UTF-8
+ENV LC_ALL=C.UTF-8
+
+RUN apt-get update && apt-get install -y \
+    ros-noetic-cv-bridge \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN echo "source /opt/ros/noetic/setup.bash" >> /root/.bashrc && \
+    echo "conda activate kdc" >> /root/.bashrc
+
+CMD ["bash"]
